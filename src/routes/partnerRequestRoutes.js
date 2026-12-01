@@ -1623,7 +1623,6 @@ const handlePartnerList = async (req, res) => {
   const baseUrl = getBaseUrl(req);
   const type = ((req.query && (req.query.type || req.query.status || req.query.filter)) || (req.body && (req.body.type || req.body.status || req.body.filter)) || '').toLowerCase();
   const requestedBookingId = (req.query && (req.query.booking_id || req.query.bookingId)) || (req.body && (req.body.booking_id || req.body.bookingId)) || 'BK197860';
-  const approvedPartners = await getApprovedPartnersList(baseUrl, requestedBookingId);
 
   let realRequests = [];
   try {
@@ -1916,7 +1915,7 @@ const handlePartnerList = async (req, res) => {
   const finalMap = new Map();
   realRequests.forEach(item => finalMap.set(String(item.id || item.request_id), item));
 
-  // If no requests were sent yet, return approved partners as clean profiles (NOT paid, NOT accepted)
+ // If no requests were sent yet, return approved partners as clean profiles (NOT paid, NOT accepted)
   if (finalMap.size === 0) {
     approvedPartners.forEach(item => {
       finalMap.set(String(item.id), {
@@ -1939,6 +1938,7 @@ const handlePartnerList = async (req, res) => {
       });
     });
   }
+
 
   const combinedList = Array.from(finalMap.values());
 
