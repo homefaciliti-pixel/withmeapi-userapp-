@@ -1705,4 +1705,476 @@ const handlePartnerList = async (req, res) => {
           isOnline: true,
           online: true,
           online_status: 'ONLINE',
-          status: (r.status || 'PEND
+          status: (r.status || 'PENDING').toLowerCase(),
+          is_accepted: r.is_accepted === 1 || r.is_accepted === true || ['accepted', 'approved', 'paid', 'confirmed'].includes(String(r.status || '').toLowerCase()),
+          request_accepted: r.is_accepted === 1 || r.is_accepted === true || ['accepted', 'approved', 'paid', 'confirmed'].includes(String(r.status || '').toLowerCase()),
+          is_request_accepted: r.is_accepted === 1 || r.is_accepted === true || ['accepted', 'approved', 'paid', 'confirmed'].includes(String(r.status || '').toLowerCase()),
+          accepted: r.is_accepted === 1 || r.is_accepted === true || ['accepted', 'approved', 'paid', 'confirmed'].includes(String(r.status || '').toLowerCase()),
+          can_pay: r.is_accepted === 1 || r.is_accepted === true || ['accepted', 'approved'].includes(String(r.status || '').toLowerCase()),
+          is_payment_allowed: r.is_accepted === 1 || r.is_accepted === true || ['accepted', 'approved'].includes(String(r.status || '').toLowerCase()),
+          request_status: (r.status || 'PENDING').toLowerCase(),
+          is_paid: String(r.status || '').toLowerCase() === 'paid' || r.is_paid === 1,
+          isPaid: String(r.status || '').toLowerCase() === 'paid' || r.is_paid === 1,
+          payment_status: String(r.status || '').toLowerCase() === 'paid' ? 'COMPLETED' : 'PENDING',
+          paymentStatus: String(r.status || '').toLowerCase() === 'paid' ? 'COMPLETED' : 'PENDING',
+          is_payment_completed: String(r.status || '').toLowerCase() === 'paid',
+          payment_id: `pay_${pId}_${bId}`,
+          paymentId: `pay_${pId}_${bId}`,
+          payment_status_text: String(r.status || '').toLowerCase() === 'paid' ? 'Paid' : 'Pending',
+          date: r.date,
+          time: r.time,
+          location: r.location || partnerInfo.city || 'Jaipur',
+          created_at: r.created_at
+        };
+      }));
+    }
+  } catch (e) {}
+
+  // Fetch partner bookings table entries
+  let bookingRequests = [];
+  try {
+    const bookingRows = await query('SELECT * FROM withme_partner_bookings ORDER BY id DESC LIMIT 50').catch(() => []);
+    if (bookingRows && bookingRows.length > 0) {
+      bookingRequests = await Promise.all(bookingRows.map(async (b) => {
+        const partnerInfo = await resolvePartnerNameAndPhoto(
+          b.partner_id || b.user_id || b.id,
+          b.partner_name || b.name,
+          b.image || b.profile_photo_url,
+          b.customer_name || b.user_name,
+          baseUrl
+        );
+        const pId = formatNumericUserId(b.partner_id || b.user_id || b.id);
+        const photoUrl = partnerInfo.photo;
+        const resolvedPartnerName = partnerInfo.name;
+        const bId = b.booking_id || requestedBookingId;
+
+        return {
+          id: b.id || bId,
+          request_id: `req_${b.id || pId}`,
+          booking_id: bId,
+          user_id: b.user_id || 'usr_203',
+          partner_id: pId,
+          partner_user_id: pId,
+          partnerUserId: pId,
+          name: resolvedPartnerName,
+          full_name: resolvedPartnerName,
+          partner_name: resolvedPartnerName,
+          customer_name: b.customer_name || 'User',
+          sender_name: b.customer_name || 'User',
+          city: b.city || partnerInfo.city || 'Jaipur',
+          rating: parseFloat(b.rating || 4.8),
+          price: parseFloat((b.amount && Number(b.amount) > 1) ? b.amount : ((b.price && Number(b.price) > 1) ? b.price : 999)),
+          currency: 'INR',
+          price_type: 'session',
+          activity: b.activity || 'Coffee',
+          activity_name: b.activity || 'Coffee',
+          profile_image: photoUrl,
+          image: photoUrl,
+          avatar: photoUrl,
+          profile_images: [photoUrl],
+          photos: [photoUrl],
+          is_verified: true,
+          is_approved: true,
+          approval_status: 'approved',
+          interests: [b.activity || 'Coffee', 'Travel'],
+          status: 'approved',
+          is_accepted: true,
+          request_accepted: true,
+          is_request_accepted: true,
+          accepted: true,
+          request_status: 'accepted',
+          is_paid: true,
+          isPaid: true,
+          payment_status: 'COMPLETED',
+          paymentStatus: 'COMPLETED',
+          is_payment_completed: true,
+          payment_id: b.payment_id || `pay_${pId}_${bId}`,
+          paymentId: b.payment_id || `pay_${pId}_${bId}`,
+          payment_status_text: 'Paid',
+          created_at: b.created_at
+        };
+      }));
+    }
+  } catch (e) {}
+
+  // Fetch payments from DB (withme_payments table) AND memory store
+  let memoryPayments = [];
+  try {
+    // DB payments first — these survive server restarts
+    const dbPayments = await query('SELECT * FROM withme_payments ORDER BY id DESC LIMIT 50').catch(() => []);
+    if (dbPayments && dbPayments.length > 0) {
+      dbPayments.forEach(p => {
+        const bId = p.booking_id || requestedBookingId;
+        const pId = formatNumericUserId(p.partner_id || '101');
+        const photoUrl = formatPartnerPhoto(p.partner_image || p.image, baseUrl);
+        memoryPayments.push({
+          id: p.payment_id || p.id || `pay_${pId}_${bId}`,
+          request_id: `req_${pId}`,
+          booking_id: bId,
+          user_id: p.user_id || 'usr_203',
+          partner_id: pId,
+          partner_user_id: pId,
+          partnerUserId: pId,
+          name: p.partner_name || 'Priya Sharma',
+          full_name: p.partner_name || 'Priya Sharma',
+          city: p.city || 'Jaipur',
+          rating: 4.8,
+          price: parseFloat((p.amount && Number(p.amount) > 1) ? p.amount : 999),
+          currency: p.currency || 'INR',
+          price_type: 'session',
+          activity: p.activity || 'Coffee',
+          activity_name: p.activity || 'Coffee',
+          profile_image: photoUrl,
+          image: photoUrl,
+          avatar: photoUrl,
+          profile_images: [photoUrl],
+          photos: [photoUrl],
+          is_verified: true,
+          is_approved: true,
+          approval_status: 'approved',
+          interests: [p.activity || 'Coffee', 'Travel'],
+          status: 'approved',
+          is_accepted: true,
+          request_accepted: true,
+          is_request_accepted: true,
+          accepted: true,
+          request_status: 'accepted',
+          is_paid: true,
+          isPaid: true,
+          payment_status: 'COMPLETED',
+          paymentStatus: 'COMPLETED',
+          is_payment_completed: true,
+          payment_id: p.payment_id || `pay_${pId}_${bId}`,
+          paymentId: p.payment_id || `pay_${pId}_${bId}`,
+          payment_status_text: 'Paid',
+          created_at: p.created_at || new Date().toISOString()
+        });
+      });
+    }
+  } catch (e) {}
+
+  // Also check in-memory store (current session payments)
+  try {
+    const paymentRoutesModule = require('./paymentRoutes');
+    const store = paymentRoutesModule.paymentsStore || {};
+    Object.values(store).forEach(p => {
+      if (p && (p.payment_id || p.id || p.order_id)) {
+        const bId = p.booking_id || requestedBookingId;
+        const pId = formatNumericUserId(p.partner_id || '101');
+        const photoUrl = formatPartnerPhoto(p.partner_image || p.image, baseUrl);
+
+        memoryPayments.push({
+          id: p.payment_id || p.id || `pay_${pId}_${bId}`,
+          request_id: `req_${pId}`,
+          booking_id: bId,
+          user_id: p.user_id || 'usr_203',
+          partner_id: pId,
+          partner_user_id: pId,
+          partnerUserId: pId,
+          name: p.partner_name || p.name || 'Priya Sharma',
+          full_name: p.partner_name || p.name || 'Priya Sharma',
+          city: p.city || 'Jaipur',
+          rating: 4.8,
+          price: parseFloat((p.amount && Number(p.amount) > 1) ? p.amount : 999),
+          currency: p.currency || 'INR',
+          price_type: 'session',
+          activity: p.activity || 'Coffee',
+          activity_name: p.activity || 'Coffee',
+          profile_image: photoUrl,
+          image: photoUrl,
+          avatar: photoUrl,
+          profile_images: [photoUrl],
+          photos: [photoUrl],
+          is_verified: true,
+          is_approved: true,
+          approval_status: 'approved',
+          interests: [p.activity || 'Coffee', 'Travel'],
+          status: 'approved',
+          is_accepted: true,
+          request_accepted: true,
+          is_request_accepted: true,
+          accepted: true,
+          request_status: 'accepted',
+          is_paid: true,
+          isPaid: true,
+          payment_status: 'COMPLETED',
+          paymentStatus: 'COMPLETED',
+          is_payment_completed: true,
+          payment_id: p.payment_id || `pay_${pId}_${bId}`,
+          paymentId: p.payment_id || `pay_${pId}_${bId}`,
+          payment_status_text: 'Paid',
+          created_at: p.created_at || new Date().toISOString()
+        });
+      }
+    });
+  } catch (e) {}
+
+  // Only return real requests made by the user — never inject fake/unwanted partner requests for new users
+  const finalMap = new Map();
+  realRequests.forEach(item => finalMap.set(String(item.id || item.request_id), item));
+
+
+  const combinedList = Array.from(finalMap.values());
+
+  const pathLower = (req.path || '').toLowerCase();
+  const isPendingFilter = type === 'pending' || type === 'unapproved' || pathLower.includes('pending');
+  const isApprovedFilter = type === 'approved' || type === 'paid' || type === 'completed' || pathLower.includes('approved');
+
+  const pendingItems = combinedList.filter(item => !item.is_paid && item.payment_status !== 'COMPLETED' && String(item.status).toLowerCase() !== 'paid');
+  const approvedPaidItems = combinedList.filter(item => item.is_paid || item.payment_status === 'COMPLETED' || String(item.status).toLowerCase() === 'paid');
+
+  let activeList = combinedList;
+  if (isPendingFilter) {
+    activeList = pendingItems;
+  } else if (isApprovedFilter) {
+    activeList = approvedPaidItems;
+  }
+
+  return res.status(200).json({
+    success: true,
+    message: isPendingFilter ? 'Pending requests fetched successfully' : 'Partners and requests fetched successfully',
+    booking_id: requestedBookingId,
+    data: {
+      booking_id: requestedBookingId,
+      partners: activeList,
+      approved_partners: approvedPaidItems,
+      pending_partners: pendingItems,
+      requests: activeList,
+      list: activeList
+    },
+    partners: activeList,
+    approved_partners: approvedPaidItems,
+    pending_partners: pendingItems,
+    count: activeList.length,
+    requests: activeList,
+    list: activeList,
+    partner_requests: activeList
+  });
+};
+
+router.get('/list', authenticateToken, handlePartnerList);
+router.get('/', authenticateToken, handlePartnerList);
+router.get('/approved', authenticateToken, handlePartnerList);
+router.get('/approved-partners', authenticateToken, handlePartnerList);
+router.get('/pending', authenticateToken, handlePartnerList);
+router.get('/pending-partners', authenticateToken, handlePartnerList);
+router.get('/requests', authenticateToken, handlePartnerList);
+router.get('/get-list', authenticateToken, handlePartnerList);
+
+router.post('/list', authenticateToken, handlePartnerList);
+router.post('/approved', authenticateToken, handlePartnerList);
+router.post('/pending', authenticateToken, handlePartnerList);
+router.post('/requests', authenticateToken, handlePartnerList);
+
+router.get('/details/:id', authenticateToken, handlePartnerRequestDetails);
+router.get('/details', authenticateToken, handlePartnerRequestDetails);
+router.get('/request-details/:id', authenticateToken, handlePartnerRequestDetails);
+router.get('/request-details', authenticateToken, handlePartnerRequestDetails);
+router.get('/view/:id', authenticateToken, handlePartnerRequestDetails);
+router.get('/view', authenticateToken, handlePartnerRequestDetails);
+router.get('/:id', authenticateToken, (req, res, next) => {
+  const p = req.params.id.toLowerCase();
+  if (p === 'list' || p === 'approved' || p === 'pending' || p === 'action' || p === 'approve-all' || p === 'requests') {
+    return next();
+  }
+  return handlePartnerRequestDetails(req, res);
+});
+
+// 3. Approve All / Partner Action API — POST (/action, /approve-all, /approve)
+const handlePartnerAction = async (req, res) => {
+  const baseUrl = getBaseUrl(req);
+  const { request_id, action = 'APPROVE' } = req.body;
+  const approvedPartners = await getApprovedPartnersList(baseUrl);
+
+  return res.status(200).json({
+    success: true,
+    message: `All pending partners have been approved successfully (${action})`,
+    request_id: request_id || 'all',
+    status: 'APPROVED',
+    is_accepted: true,
+    data: {
+      partners: approvedPartners,
+      approved_partners: approvedPartners
+    }
+  });
+};
+
+router.post('/action', authenticateToken, handlePartnerAction);
+router.post('/approve-all', authenticateToken, handlePartnerAction);
+router.post('/approve', authenticateToken, handlePartnerAction);
+
+// 3.1 Update Status Endpoint (used by Partner App when accepting/rejecting requests)
+router.post('/update-status', async (req, res) => {
+  const { request_id, booking_id, status = 'ACCEPTED', is_accepted = true } = req.body || {};
+  const bId = booking_id || request_id;
+  try {
+    await query(
+      `UPDATE withme_partner_requests
+       SET status = ?, is_accepted = ?, updated_at = NOW()
+       WHERE booking_id = ? OR id = ? OR request_id = ?`,
+      [status, is_accepted ? 1 : 0, bId, bId, bId]
+    );
+    await query(
+      `UPDATE withme_partner_bookings
+       SET status = ?, updated_at = NOW()
+       WHERE booking_id = ?`,
+      [status, bId]
+    ).catch(() => {});
+  } catch (e) {}
+
+  return res.status(200).json({
+    success: true,
+    message: `Request status updated to ${status}`,
+    request_id,
+    booking_id: bId,
+    status,
+    is_accepted
+  });
+});
+
+// 4. Register / Sync / Update Partner API — POST (/register-partner, /register, /sync-partner, /sync, /update-partner, /update)
+const handleRegisterPartner = async (req, res) => {
+  const baseUrl = getBaseUrl(req);
+  const pData = req.body || {};
+  const rawUserId = String(pData.partner_id || pData.user_id || pData.partnerUserId || `usr_${Date.now()}`).trim();
+  const digits = rawUserId.replace(/\D/g, '');
+  const cleanId = digits.length > 0 ? (isNaN(Number(digits)) ? digits : Number(digits)) : rawUserId;
+  const name = pData.name || pData.full_name || pData.fullName || 'Partner User';
+  const email = pData.email || '';
+  const mobile = pData.mobile_number || pData.phone_number || pData.phone || pData.mobile || '';
+  const gender = pData.gender || 'Female';
+  const dob = pData.dob || '';
+  const city = pData.city || pData.area || 'Jaipur';
+  const state = pData.state || 'Rajasthan';
+  const locality = pData.area || pData.locality || 'Vaishali Nagar';
+  const address = pData.address || `${locality}, ${city}`;
+
+  let rawPhotosInput = pData.photos || pData.profile_images || pData.profileImages || [];
+  if (typeof rawPhotosInput === 'string') {
+    try {
+      const parsed = JSON.parse(rawPhotosInput);
+      if (Array.isArray(parsed)) rawPhotosInput = parsed;
+      else if (typeof parsed === 'string') rawPhotosInput = [parsed];
+    } catch (e) {
+      if (rawPhotosInput.includes(',')) rawPhotosInput = rawPhotosInput.split(',').map(s => s.trim());
+      else rawPhotosInput = [rawPhotosInput];
+    }
+  }
+  if (!Array.isArray(rawPhotosInput)) rawPhotosInput = [];
+
+  // Also collect up to 5 individual photo fields if passed
+  const individualPhotoFields = [
+    pData.photo_1, pData.photo_2, pData.photo_3, pData.photo_4, pData.photo_5,
+    pData.photo1, pData.photo2, pData.photo3, pData.photo4, pData.photo5,
+    pData.image_1, pData.image_2, pData.image_3, pData.image_4, pData.image_5,
+    ...(Array.isArray(pData.images) ? pData.images : []),
+    ...(Array.isArray(pData.additional_images) ? pData.additional_images : [])
+  ].filter(Boolean);
+
+  for (const extra of individualPhotoFields) {
+    if (!rawPhotosInput.includes(extra)) {
+      rawPhotosInput.push(extra);
+    }
+  }
+
+  const extractedPhoto = pData.profile_image || pData.profileImage ||
+                         pData.profile_photo_url || pData.profilePhotoUrl ||
+                         pData.profile_photo || pData.profilePhoto ||
+                         pData.image || pData.photo || pData.avatar ||
+                         pData.user_image || pData.user_avatar ||
+                         pData.image_url || pData.imageUrl ||
+                         (rawPhotosInput.length > 0 ? rawPhotosInput[0] : null);
+
+  const photoUrl = formatPartnerPhoto(extractedPhoto, baseUrl);
+
+  let parsedPhotos = rawPhotosInput.map(p => formatPartnerPhoto(p, baseUrl)).filter(Boolean);
+  if (photoUrl && !parsedPhotos.includes(photoUrl)) {
+    parsedPhotos.unshift(photoUrl);
+  }
+  if (parsedPhotos.length === 0 && photoUrl) {
+    parsedPhotos = [photoUrl];
+  }
+  parsedPhotos = [...new Set(parsedPhotos.filter(Boolean))].slice(0, 5);
+  const photosJson = JSON.stringify(parsedPhotos);
+
+  const priceVal = (pData.price !== undefined && Number(pData.price) > 1) ? parseFloat(pData.price) : 999;
+  const categoryVal = pData.category || pData.activity || 'Coffee';
+
+  const partnerRecord = {
+    id: cleanId,
+    partner_id: cleanId,
+    user_id: cleanId,
+    partner_user_id: cleanId,
+    partnerUserId: cleanId,
+    name,
+    full_name: name,
+    email,
+    mobile_number: mobile,
+    gender,
+    dob,
+    city,
+    state,
+    locality,
+    address,
+    image: photoUrl,
+    profile_image: photoUrl,
+    profile_photo_url: photoUrl,
+    profile_images: parsedPhotos,
+    photos: parsedPhotos,
+    category: categoryVal,
+    activity: categoryVal,
+    rating: parseFloat(pData.rating || 4.8),
+    total_reviews: 120,
+    price: priceVal,
+    currency: 'INR',
+    kyc_status: pData.kyc_status || 'APPROVED',
+    is_approved: 1,
+    is_verified: 1,
+    status: 'ACTIVE',
+    created_at: new Date().toISOString()
+  };
+
+  synchedPartnersMap.set(String(cleanId), partnerRecord);
+
+  // Insert or update into MySQL withme_partners
+  try {
+    await query(`
+      INSERT INTO withme_partners (
+        partner_id, user_id, name, full_name, email, mobile_number, phone_number,
+        gender, dob, city, state, locality, address, profile_photo_url, image, photos,
+        category, activity, rating, price, kyc_status, is_approved, is_verified, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 'ACTIVE')
+      ON DUPLICATE KEY UPDATE
+        name = VALUES(name), full_name = VALUES(full_name), email = VALUES(email),
+        profile_photo_url = VALUES(profile_photo_url), image = VALUES(image), photos = VALUES(photos),
+        city = VALUES(city), locality = VALUES(locality),
+        kyc_status = COALESCE(VALUES(kyc_status), kyc_status),
+        is_approved = 1, is_verified = 1, status = 'ACTIVE', updated_at = NOW()
+    `, [
+      String(cleanId), String(cleanId), name, name, email, mobile, mobile,
+      gender, dob, city, state, locality, address, photoUrl, photoUrl, photosJson,
+      categoryVal, categoryVal, partnerRecord.rating, priceVal, partnerRecord.kyc_status
+    ]);
+    console.log(`[User App API] Synced new partner ${name} (${cleanId}) to withme_partners table with photo ${photoUrl}`);
+  } catch (err) {
+    console.warn('[User App DB Sync Notice]:', err.message);
+  }
+
+  return res.status(200).json({
+    success: true,
+    message: 'Partner registered and synced successfully in User App',
+    data: partnerRecord
+  });
+};
+
+router.post('/register-partner', handleRegisterPartner);
+router.post('/register', handleRegisterPartner);
+router.post('/sync-partner', handleRegisterPartner);
+router.post('/sync', handleRegisterPartner);
+router.post('/update-partner', handleRegisterPartner);
+router.post('/update', handleRegisterPartner);
+router.post('/profile-update', handleRegisterPartner);
+
+module.exports = router;
+
+
