@@ -192,80 +192,174 @@ function isValidPartnerName(name, senderName = '') {
   return true;
 }
 
-// Dynamically and reliably resolves partner name, photo, and city
-const resolvePartnerNameAndPhoto = async (partnerId, existingName, existingPhoto, senderName = '', baseUrl = 'https://withmeapi-userapp.onrender.com') => {
-  let validName = isValidPartnerName(existingName, senderName) ? String(existingName).trim() : null;
-  let validPhoto = (existingPhoto && !isGenericPlaceholder(existingPhoto)) ? existingPhoto : null;
+// Helper: build ID variants (e.g. '68804' -> ['68804', 'usr_68804', 68804])
+function getIdVariants(rawId) {
+  const rawStr = String(rawId || '').trim();
+  const numStr = rawStr.replace(/^usr_/i, '').replace(/^req_/i, '').trim();
+  const usrPrefixed = numStr ? `usr_${numStr}` : rawStr;
+  const rawNum = /^\d+$/.test(numStr) ? parseInt(numStr, 10) : -1;
+  return { rawStr, numStr, usrPrefixed, rawNum };
+}
 
-  const cleanId = String(partnerId || '').trim().toLowerCase();
-  const numId = cleanId.replace(/[^0-9]/g, '');
+// Helper: check if two user/partner IDs refer to the same entity
+function isSameEntityId(idA, idB) {
+  if (!idA || !idB) return false;
+  const a = getIdVariants(idA);
+  const b = getIdVariants(idB);
+  return (
+    a.rawStr.toLowerCase() === b.rawStr.toLowerCase() ||
+    (a.numStr && b.numStr && a.numStr.toLowerCase() === b.numStr.toLowerCase())
+  );
+}
+
+// Resolve logged-in sender from req.user and MySQL `users` table (never hardcode a fake user)
+async function resolveLoggedInSender(reqUser, baseUrl) {
+  if (!reqUser) return null;
+  const rawId = reqUser.user_id || reqUser.id || null;
+  const { rawStr, numStr, rawNum } = getIdVariants(rawId);
+  const rawPhone = String(reqUser.phone_number || reqUser.full_phone_number || '').trim();
+  const cleanDigits = rawPhone.replace(/\D/g, '').slice(-10);
+
+  let resolvedId = rawId ? String(rawId) : null;
+  let resolvedName = (reqUser.name && reqUser.name !== 'User' && reqUser.name !== 'fgxzstts') ? String(reqUser.name).trim() : null;
+  let resolvedPhone = rawPhone;
+  let resolvedAvatar = `${baseUrl}/uploads/profile.jpg`;
+
+  try {
+    const conds = [];
+    const params = [];
+    if (rawStr) {
+      conds.push('id = ?');
+      params.push(rawStr);
+    }
+    if (rawNum !== -1) {
+      conds.push('id = ?');
+      params.push(rawNum);
+    }
+    if (rawPhone) {
+      conds.push('phone_number = ?');
+      params.push(rawPhone);
+    }
+    if (cleanDigits && cleanDigits.length >= 8) {
+      conds.push('phone_number LIKE ?');
+      params.push(`%${cleanDigits}`);
+    }
+
+    if (conds.length > 0) {
+      const uRows = await query(
+        `SELECT id, name, phone_number, profile_image FROM users WHERE ${conds.join(' OR ')} ORDER BY id DESC LIMIT 1`,
+        params
+      ).catch(() => []);
+
+      if (uRows && uRows.length > 0) {
+        const u = uRows[0];
+        if (u.id) resolvedId = String(u.id);
+        if (u.name && u.name !== 'User' && u.name !== 'fgxzstts') {
+          resolvedName = String(u.name).trim();
+        }
+        if (u.phone_number) resolvedPhone = String(u.phone_number);
+        if (u.profile_image) resolvedAvatar = formatPartnerPhoto(u.profile_image, baseUrl, resolvedName || 'User', 'Male');
+      }
+    }
+  } catch (e) {}
+
+  if (!resolvedId) return null;
+
+  return {
+    userId: resolvedId,
+    name: resolvedName || 'User',
+    phone: resolvedPhone,
+    avatar: resolvedAvatar
+  };
+}
+
+// Dynamically and reliably resolves partner name, photo, city, and canonical ID
+const resolvePartnerNameAndPhoto = async (partnerId, existingName, existingPhoto, senderName = '', baseUrl = 'https://withmeapi-userapp.onrender.com') => {
+  // Ignore stale 'Priya Sharma' if partnerId is not 101 / usr_101 / usr_203
+  const { rawStr, numStr, usrPrefixed, rawNum } = getIdVariants(partnerId);
+  const cleanId = rawStr.toLowerCase();
+  const numId = numStr.toLowerCase();
+  const isPriyaId = cleanId === '101' || cleanId === 'usr_101' || cleanId === 'usr_203' || cleanId.includes('priya') || numId === '101' || numId === '203';
+
+  let validName = (isValidPartnerName(existingName, senderName) && (isPriyaId || String(existingName).trim().toLowerCase() !== 'priya sharma'))
+    ? String(existingName).trim()
+    : null;
+  let validPhoto = (existingPhoto && !isGenericPlaceholder(existingPhoto) && (isPriyaId || !String(existingPhoto).includes('/priya.jpg')))
+    ? existingPhoto
+    : null;
 
   // 1. Static demo/featured partner IDs
-  if (cleanId === '101' || cleanId === 'usr_101' || cleanId === 'usr_203' || cleanId.includes('priya') || numId === '101' || numId === '203') {
+  if (isPriyaId) {
     if (!validName) validName = 'Priya Sharma';
     if (!validPhoto) validPhoto = `${baseUrl}/uploads/priya.jpg`;
-    return { name: validName, photo: formatPartnerPhoto(validPhoto, baseUrl, 'Priya Sharma', 'Female'), city: 'Jaipur' };
+    return { found: true, canonicalPartnerId: 'usr_203', name: validName, photo: formatPartnerPhoto(validPhoto, baseUrl, 'Priya Sharma', 'Female'), city: 'Jaipur' };
   }
   if (cleanId === '102' || cleanId === 'usr_102' || cleanId.includes('anjali') || numId === '102') {
     if (!validName) validName = 'Anjali Sharma';
     if (!validPhoto) validPhoto = `${baseUrl}/uploads/anjali.jpg`;
-    return { name: validName, photo: formatPartnerPhoto(validPhoto, baseUrl, 'Anjali Sharma', 'Female'), city: 'Jaipur' };
+    return { found: true, canonicalPartnerId: 'usr_102', name: validName, photo: formatPartnerPhoto(validPhoto, baseUrl, 'Anjali Sharma', 'Female'), city: 'Jaipur' };
   }
   if (cleanId === '103' || cleanId === 'usr_103' || cleanId === 'usr_404' || cleanId.includes('riya') || numId === '103' || numId === '404') {
     if (!validName) validName = 'Riya Mehta';
     if (!validPhoto) validPhoto = `${baseUrl}/uploads/riya.jpg`;
-    return { name: validName, photo: formatPartnerPhoto(validPhoto, baseUrl, 'Riya Mehta', 'Female'), city: 'Mumbai' };
+    return { found: true, canonicalPartnerId: 'usr_404', name: validName, photo: formatPartnerPhoto(validPhoto, baseUrl, 'Riya Mehta', 'Female'), city: 'Mumbai' };
   }
   if (cleanId === '104' || cleanId === 'usr_104' || cleanId === 'usr_405' || cleanId.includes('neha') || numId === '104' || numId === '405') {
     if (!validName) validName = 'Neha Kapoor';
     if (!validPhoto) validPhoto = `${baseUrl}/uploads/neha.jpg`;
-    return { name: validName, photo: formatPartnerPhoto(validPhoto, baseUrl, 'Neha Kapoor', 'Female'), city: 'Mumbai' };
+    return { found: true, canonicalPartnerId: 'usr_405', name: validName, photo: formatPartnerPhoto(validPhoto, baseUrl, 'Neha Kapoor', 'Female'), city: 'Mumbai' };
   }
   if (cleanId === '105' || cleanId === 'usr_105' || cleanId === 'usr_406' || cleanId.includes('sneha') || numId === '105' || numId === '406') {
     if (!validName) validName = 'Sneha Sharma';
     if (!validPhoto) validPhoto = `${baseUrl}/uploads/sneha.jpg`;
-    return { name: validName, photo: formatPartnerPhoto(validPhoto, baseUrl, 'Sneha Sharma', 'Female'), city: 'Jaipur' };
+    return { found: true, canonicalPartnerId: 'usr_406', name: validName, photo: formatPartnerPhoto(validPhoto, baseUrl, 'Sneha Sharma', 'Female'), city: 'Jaipur' };
   }
   if (cleanId === '201' || cleanId === 'usr_201' || cleanId.includes('ananya') || numId === '201') {
     if (!validName) validName = 'Ananya Verma';
     if (!validPhoto) validPhoto = `${baseUrl}/uploads/ananya.jpg`;
-    return { name: validName, photo: formatPartnerPhoto(validPhoto, baseUrl, 'Ananya Verma', 'Female'), city: 'Jaipur' };
+    return { found: true, canonicalPartnerId: 'usr_201', name: validName, photo: formatPartnerPhoto(validPhoto, baseUrl, 'Ananya Verma', 'Female'), city: 'Jaipur' };
   }
 
   let resolvedCity = 'Jaipur';
+  let canonicalPartnerId = rawStr || null;
+  let found = false;
 
-  // 2. Query withme_partners
+  // 2. Query withme_partners (match rawId, usr_<id>, numeric id, mobile/phone)
   try {
-    const rawNum = parseInt(numId, 10);
     const pRows = await query(`
-      SELECT name, full_name, profile_photo_url, image, city
+      SELECT id, partner_id, user_id, name, full_name, profile_photo_url, image, city, gender, age, about
       FROM withme_partners
-      WHERE partner_id = ? OR user_id = ? OR id = ? OR mobile_number = ?
+      WHERE partner_id IN (?, ?, ?) OR user_id IN (?, ?, ?) OR id = ? OR mobile_number = ? OR phone_number = ?
       LIMIT 1
-    `, [partnerId, partnerId, isNaN(rawNum) ? -1 : rawNum, partnerId]).catch(() => []);
+    `, [rawStr, usrPrefixed, numStr, rawStr, usrPrefixed, numStr, rawNum, rawStr, rawStr]).catch(() => []);
 
     if (pRows && pRows.length > 0) {
-      const candidate = pRows[0].full_name || pRows[0].name;
-      if (!validName && isValidPartnerName(candidate, senderName)) {
+      found = true;
+      const p = pRows[0];
+      canonicalPartnerId = p.partner_id || p.user_id || String(p.id);
+      const candidate = p.full_name || p.name;
+      if (isValidPartnerName(candidate, senderName)) {
         validName = candidate.trim();
       }
-      if (!validPhoto) {
-        validPhoto = pRows[0].profile_photo_url || pRows[0].image;
+      if (p.profile_photo_url || p.image) {
+        validPhoto = p.profile_photo_url || p.image;
       }
-      if (pRows[0].city) resolvedCity = pRows[0].city.trim();
+      if (p.city) resolvedCity = p.city.trim();
     }
   } catch (e) {}
 
   // 3. Query partner_users
-  if (!validName) {
+  if (!found) {
     try {
       const puRows = await query(`
-        SELECT name, profile_photo_url, city
+        SELECT user_id, name, profile_photo_url, city
         FROM partner_users
-        WHERE user_id = ? OR mobile_number = ?
+        WHERE user_id IN (?, ?, ?) OR mobile_number = ?
         LIMIT 1
-      `, [partnerId, partnerId]).catch(() => []);
+      `, [rawStr, usrPrefixed, numStr, rawStr]).catch(() => []);
       if (puRows && puRows.length > 0) {
+        found = true;
+        canonicalPartnerId = puRows[0].user_id || canonicalPartnerId;
         if (isValidPartnerName(puRows[0].name, senderName)) {
           validName = puRows[0].name.trim();
         }
@@ -278,29 +372,33 @@ const resolvePartnerNameAndPhoto = async (partnerId, existingName, existingPhoto
   }
 
   // 4. Query partners
-  if (!validName) {
+  if (!found && rawNum !== -1) {
     try {
-      const rawNum = parseInt(numId, 10);
-      if (!isNaN(rawNum)) {
-        const pOldRows = await query(`SELECT name, image, city FROM partners WHERE id = ? LIMIT 1`, [rawNum]).catch(() => []);
-        if (pOldRows && pOldRows.length > 0) {
-          if (isValidPartnerName(pOldRows[0].name, senderName)) {
-            validName = pOldRows[0].name.trim();
-          }
-          if (!validPhoto && pOldRows[0].image) {
-            validPhoto = pOldRows[0].image;
-          }
-          if (pOldRows[0].city) resolvedCity = pOldRows[0].city.trim();
+      const pOldRows = await query(`SELECT id, name, image, city FROM partners WHERE id = ? LIMIT 1`, [rawNum]).catch(() => []);
+      if (pOldRows && pOldRows.length > 0) {
+        found = true;
+        canonicalPartnerId = String(pOldRows[0].id);
+        if (isValidPartnerName(pOldRows[0].name, senderName)) {
+          validName = pOldRows[0].name.trim();
         }
+        if (!validPhoto && pOldRows[0].image) {
+          validPhoto = pOldRows[0].image;
+        }
+        if (pOldRows[0].city) resolvedCity = pOldRows[0].city.trim();
       }
     } catch (e) {}
   }
 
   // 5. Query users
-  if (!validName) {
+  if (!found) {
     try {
-      const uRows = await query(`SELECT name, profile_image, city FROM users WHERE id = ? OR phone_number = ? LIMIT 1`, [partnerId, partnerId]).catch(() => []);
+      const uRows = await query(
+        `SELECT id, name, profile_image, city FROM users WHERE id IN (?, ?) OR phone_number = ? LIMIT 1`,
+        [rawStr, rawNum, rawStr]
+      ).catch(() => []);
       if (uRows && uRows.length > 0) {
+        found = true;
+        canonicalPartnerId = String(uRows[0].id);
         if (isValidPartnerName(uRows[0].name, senderName)) {
           validName = uRows[0].name.trim();
         }
@@ -312,15 +410,11 @@ const resolvePartnerNameAndPhoto = async (partnerId, existingName, existingPhoto
     } catch (e) {}
   }
 
-  // 6. Default fallback: Priya Sharma
-  if (!validName) {
-    validName = 'Priya Sharma';
-    if (!validPhoto) validPhoto = `${baseUrl}/uploads/priya.jpg`;
-  }
-
   return {
-    name: validName,
-    photo: formatPartnerPhoto(validPhoto, baseUrl, validName, 'Female'),
+    found,
+    canonicalPartnerId,
+    name: validName || (found ? 'Partner' : null),
+    photo: validPhoto ? formatPartnerPhoto(validPhoto, baseUrl, validName || 'Partner', 'Female') : null,
     city: resolvedCity
   };
 };
@@ -733,41 +827,58 @@ const handleSendRequest = async (req, res) => {
     price = 999
   } = req.body || {};
 
-  const effectivePartnerId = receiver_id || partner_id || '101';
+  const rawPartnerId = receiver_id || partner_id;
+  if (!rawPartnerId || String(rawPartnerId).trim() === '') {
+    return res.status(400).json({
+      success: false,
+      message: 'partner_id or receiver_id is required'
+    });
+  }
+
+  const sender = await resolveLoggedInSender(req.user, baseUrl);
+  if (!sender || !sender.userId) {
+    return res.status(401).json({
+      success: false,
+      message: 'Unauthorized: valid logged-in user is required to send a request'
+    });
+  }
+
+  const senderId = sender.userId;
+  const senderName = sender.name;
+  const senderPhone = sender.phone;
+  const senderAvatar = sender.avatar;
+
+  if (isSameEntityId(senderId, rawPartnerId)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Cannot send a partner request to yourself'
+    });
+  }
+
   const generatedBookingId = booking_id || `BK${Math.floor(100000 + Math.random() * 900000)}`;
-  const senderId = (req.user && (req.user.user_id || req.user.id)) || `usr_${Date.now()}`;
-  let senderName = (req.user && req.user.name && req.user.name !== 'User' && req.user.name !== 'fgxzstts') ? req.user.name : null;
-  const senderPhone = (req.user && (req.user.phone_number || req.user.full_phone_number)) || '';
-  let senderAvatar = `${baseUrl}/uploads/profile.jpg`;
-
-  // Always resolve latest customer name and photo from users table
-  try {
-    const uRows = await query(`SELECT name, profile_image FROM users WHERE id = ? OR phone_number = ? LIMIT 1`, [senderId, senderPhone]).catch(() => []);
-    if (uRows && uRows.length > 0) {
-      if (uRows[0].name && uRows[0].name !== 'User' && uRows[0].name !== 'fgxzstts') {
-        senderName = uRows[0].name.trim();
-      }
-      if (uRows[0].profile_image) {
-        senderAvatar = uRows[0].profile_image;
-      }
-    }
-  } catch (e) {}
-  if (!senderName) senderName = 'Amit';
-
   const actName = activity_name || activity || 'Coffee';
 
-  // Resolve actual partner name and photo
+  // Resolve actual partner name and photo from DB (verify partner exists before saving)
   const rawPartnerName = req.body && (req.body.partner_name || req.body.partnerName || req.body.name);
   const rawPartnerAvatar = req.body && (req.body.partner_avatar || req.body.partnerAvatar || req.body.image);
   const resolvedPartnerInfo = await resolvePartnerNameAndPhoto(
-    effectivePartnerId,
+    rawPartnerId,
     rawPartnerName,
     rawPartnerAvatar,
     senderName,
     baseUrl
   );
-  let partnerName = resolvedPartnerInfo.name;
-  let partnerAvatar = resolvedPartnerInfo.photo;
+
+  if (!resolvedPartnerInfo.found) {
+    return res.status(404).json({
+      success: false,
+      message: `Partner not found for ID: ${rawPartnerId}`
+    });
+  }
+
+  const effectivePartnerId = resolvedPartnerInfo.canonicalPartnerId || String(rawPartnerId).trim();
+  const partnerName = resolvedPartnerInfo.name;
+  const partnerAvatar = resolvedPartnerInfo.photo || `${baseUrl}/uploads/profile.jpg`;
 
   // Generate unique request ID for this send-request call
   const requestId = req.body.request_id || `REQ${Date.now()}${Math.floor(Math.random() * 9000) + 1000}`;
@@ -984,41 +1095,60 @@ const getPartnerRequestDetails = async (targetId = '101', baseUrl = 'https://wit
       const rawPrice = (reqData.price !== undefined && reqData.price !== null) ? parseFloat(reqData.price) : 0;
       const priceVal = rawPrice > 1 ? rawPrice : (categoryName.toLowerCase().includes('coffee') ? 999 : 499);
 
-      const pId = reqData.partner_id || reqData.receiver_id || 101;
+      const pId = reqData.partner_id || reqData.receiver_id;
       let partnerCity = 'Jaipur';
       let partnerGender = 'Female';
       let partnerAge = 24;
       let partnerAbout = 'Friendly partner available for meetups.';
 
+      // Resolve actual sender from users table if available
+      const rawSenderId = reqData.user_id || reqData.sender_id;
+      let resolvedSenderName = (reqData.sender_name && reqData.sender_name !== 'User' && reqData.sender_name !== 'Amit') ? reqData.sender_name : null;
+      let resolvedSenderAvatar = reqData.sender_avatar || null;
+      if (rawSenderId || reqData.sender_phone) {
+        const senderResolved = await resolveLoggedInSender(
+          { id: rawSenderId, user_id: rawSenderId, phone_number: reqData.sender_phone, name: resolvedSenderName },
+          baseUrl
+        );
+        if (senderResolved) {
+          if (senderResolved.name && senderResolved.name !== 'User') resolvedSenderName = senderResolved.name;
+          if (senderResolved.avatar && !senderResolved.avatar.endsWith('/profile.jpg')) resolvedSenderAvatar = senderResolved.avatar;
+        }
+      }
+      resolvedSenderName = resolvedSenderName || 'User';
+
       const partnerInfo = await resolvePartnerNameAndPhoto(
         pId,
         reqData.partner_name,
         reqData.partner_avatar,
-        reqData.sender_name,
+        resolvedSenderName,
         baseUrl
       );
-      const resolvedPartnerName = partnerInfo.name;
-      const partnerPhotoUrl = partnerInfo.photo;
+      const canonicalPartnerId = partnerInfo.canonicalPartnerId || pId;
+      const resolvedPartnerName = partnerInfo.name || 'Partner';
+      const partnerPhotoUrl = partnerInfo.photo || `${baseUrl}/uploads/profile.jpg`;
       if (partnerInfo.city) partnerCity = partnerInfo.city;
 
-      const userPhotoUrl = formatPartnerPhoto(reqData.sender_avatar, baseUrl, reqData.sender_name || 'User', 'Female');
+      const userPhotoUrl = formatPartnerPhoto(resolvedSenderAvatar, baseUrl, resolvedSenderName, 'Male');
 
       const isPaid = String(reqData.status || '').toLowerCase() === 'paid' || reqData.is_paid === 1;
       const isAccepted = reqData.is_accepted === 1 || isPaid || ['accepted', 'approved', 'confirmed'].includes(String(reqData.status || '').toLowerCase());
 
       return {
+        is_booking_record: true,
         id: reqData.id || targetId,
         request_id: reqData.request_id || targetId,
         booking_id: reqData.booking_id || effectiveBookingId,
-        user_id: reqData.user_id || reqData.sender_id || 'usr_203',
-        partner_id: pId,
-        partner_user_id: pId,
-        partnerUserId: pId,
+        user_id: rawSenderId,
+        sender_phone: reqData.sender_phone || '',
+        partner_id: canonicalPartnerId,
+        partner_user_id: canonicalPartnerId,
+        partnerUserId: canonicalPartnerId,
         partner_name: resolvedPartnerName,
         name: resolvedPartnerName,
         full_name: resolvedPartnerName,
-        customer_name: reqData.sender_name || 'User',
-        user_name: reqData.sender_name || 'User',
+        customer_name: resolvedSenderName,
+        user_name: resolvedSenderName,
         age: partnerAge,
         gender: partnerGender,
         city: partnerCity,
@@ -1080,8 +1210,8 @@ const getPartnerRequestDetails = async (targetId = '101', baseUrl = 'https://wit
           { name: categoryName, icon: 'coffee', price: priceVal, currency: 'INR' }
         ],
         sender: {
-          user_id: reqData.user_id || reqData.sender_id || 'usr_998877',
-          name: reqData.sender_name || 'User',
+          user_id: rawSenderId,
+          name: resolvedSenderName,
           avatar: userPhotoUrl,
           profile_image: userPhotoUrl
         },
@@ -1096,14 +1226,13 @@ const getPartnerRequestDetails = async (targetId = '101', baseUrl = 'https://wit
 
   // Check DB withme_partners
   try {
-    const isNum = !isNaN(rawId) && rawId !== '';
-    let dbRows = [];
-    if (isNum) {
-      dbRows = await query('SELECT * FROM withme_partners WHERE id = ? OR partner_id = ? LIMIT 1', [parseInt(rawId), targetId]);
-    }
-    if (!dbRows || dbRows.length === 0) {
-      dbRows = await query('SELECT * FROM withme_partners WHERE partner_id = ? OR user_id = ? OR name LIKE ? LIMIT 1', [targetId, targetId, `%${targetId}%`]);
-    }
+    const { rawStr, numStr, usrPrefixed, rawNum } = getIdVariants(targetId);
+    const dbRows = await query(
+      `SELECT * FROM withme_partners
+       WHERE partner_id IN (?, ?, ?) OR user_id IN (?, ?, ?) OR id = ? OR name LIKE ?
+       LIMIT 1`,
+      [rawStr, usrPrefixed, numStr, rawStr, usrPrefixed, numStr, rawNum, `%${rawStr}%`]
+    ).catch(() => []);
 
     if (dbRows && dbRows.length > 0) {
       const r = dbRows[0];
@@ -1473,35 +1602,67 @@ const getPartnerRequestDetails = async (targetId = '101', baseUrl = 'https://wit
     };
   }
 
-  // Default fallback to Priya (101)
-  return await getPartnerRequestDetails('101', baseUrl, requestedBookingId);
+  // Not found — never fall back to a hardcoded demo partner
+  return null;
 };
 
 // 4. Partner Request Details API — GET (/details/:id, /details, /:id, /request-details/:id, /view/:id)
 const handlePartnerRequestDetails = async (req, res) => {
   const baseUrl = getBaseUrl(req);
-  const targetId = req.params.id || req.query.id || req.query.request_id || req.query.partner_id || req.query.user_id || req.query.booking_id || 'req_101';
+  const targetId = req.params.id || req.query.id || req.query.request_id || req.query.partner_id || req.query.user_id || req.query.booking_id;
+  if (!targetId) {
+    return res.status(400).json({
+      success: false,
+      message: 'request_id or booking_id is required'
+    });
+  }
+
   const requestedBookingId = req.query.booking_id || req.query.bookingId || 'BK197860';
   const details = await getPartnerRequestDetails(targetId, baseUrl, requestedBookingId);
 
+  if (!details) {
+    return res.status(404).json({
+      success: false,
+      message: `Partner request or booking not found for ID: ${targetId}`
+    });
+  }
+
+  // Verify booking/request ownership for booking records
+  if (details.is_booking_record) {
+    const loggedInUser = await resolveLoggedInSender(req.user, baseUrl);
+    const reqUserId = loggedInUser ? loggedInUser.userId : (req.user && (req.user.user_id || req.user.id));
+    const reqUserPhone = String((req.user && (req.user.phone_number || req.user.full_phone_number)) || '').replace(/\D/g, '').slice(-10);
+    const bookingPhone = String(details.sender_phone || '').replace(/\D/g, '').slice(-10);
+
+    const isOwner =
+      isSameEntityId(reqUserId, details.user_id) ||
+      isSameEntityId(reqUserId, details.partner_id) ||
+      (reqUserPhone && bookingPhone && reqUserPhone === bookingPhone);
+
+    if (!isOwner) {
+      return res.status(403).json({
+        success: false,
+        message: 'Unauthorized: you do not have access to this booking/request'
+      });
+    }
+  }
+
   const meetupLoc = (typeof details.location === 'string' ? details.location : (details.location && details.location.address)) || details.meetup_location || details.address || 'Malviya Nagar, Jaipur, Rajasthan';
 
-  const paymentId = String(details.payment_id || details.paymentId || `pay_${details.id || details.request_id || '101'}_${requestedBookingId}`);
-  const partnerUserId = String(details.partner_user_id || details.partnerUserId || details.partner_id || details.user_id || 'usr_101');
+  const paymentId = String(details.payment_id || details.paymentId || `pay_${details.id || details.request_id}_${requestedBookingId}`);
+  const partnerUserId = String(details.partner_user_id || details.partnerUserId || details.partner_id || details.user_id || '');
   const isPaid = details.is_paid !== undefined ? Boolean(details.is_paid) : (details.isPaid !== undefined ? Boolean(details.isPaid) : false);
   const paymentStatus = String(details.payment_status || details.paymentStatus || (isPaid ? 'COMPLETED' : 'PENDING'));
 
   const partnerName = details.partner_name || details.name || 'Partner';
   let customerName = details.customer_name || details.user_name || (details.sender && details.sender.name) || '';
   if (!customerName || customerName === 'User' || customerName === 'fgxzstts') {
-    try {
-      const uRows = await query(`SELECT name FROM users WHERE id = ? LIMIT 1`, [details.user_id]).catch(() => []);
-      if (uRows && uRows.length > 0 && uRows[0].name && uRows[0].name !== 'User' && uRows[0].name !== 'fgxzstts') {
-        customerName = uRows[0].name.trim();
-      }
-    } catch (e) {}
+    const resolvedSender = await resolveLoggedInSender({ id: details.user_id, user_id: details.user_id, phone_number: details.sender_phone }, baseUrl);
+    if (resolvedSender && resolvedSender.name && resolvedSender.name !== 'User') {
+      customerName = resolvedSender.name;
+    }
   }
-  if (!customerName) customerName = 'Amit';
+  if (!customerName) customerName = 'User';
 
   return res.status(200).json({
     success: true,
@@ -1626,9 +1787,11 @@ const handlePartnerList = async (req, res) => {
 
   let realRequests = [];
   try {
-    const userId = req.user ? (req.user.user_id || req.user.id) : null;
+    const loggedIn = await resolveLoggedInSender(req.user, baseUrl);
+    const userId = loggedIn ? loggedIn.userId : (req.user ? (req.user.user_id || req.user.id) : null);
     let reqRows = [];
     if (userId) {
+      const { rawStr, numStr, usrPrefixed } = getIdVariants(userId);
       reqRows = await query(`
         SELECT r.*,
                p.name AS db_partner_name,
@@ -1636,10 +1799,10 @@ const handlePartnerList = async (req, res) => {
                p.image AS db_partner_img,
                p.profile_photo_url AS db_partner_avatar
         FROM withme_partner_requests r
-        LEFT JOIN withme_partners p ON (r.partner_id = p.partner_id OR r.partner_id = p.id OR r.partner_id = p.user_id)
-        WHERE r.user_id = ?
+        LEFT JOIN withme_partners p ON (r.partner_id = p.partner_id OR CONCAT('usr_', r.partner_id) = p.partner_id OR r.partner_id = p.id OR r.partner_id = p.user_id)
+        WHERE r.user_id IN (?, ?, ?)
         ORDER BY r.id DESC LIMIT 50
-      `, [userId]).catch(() => []);
+      `, [rawStr, numStr, usrPrefixed]).catch(() => []);
 
       if (!reqRows || reqRows.length === 0) {
         reqRows = await query(`
@@ -1649,10 +1812,10 @@ const handlePartnerList = async (req, res) => {
                  p.image AS db_partner_img,
                  p.profile_photo_url AS db_partner_avatar
           FROM partner_requests r
-          LEFT JOIN withme_partners p ON (r.partner_id = p.partner_id OR r.partner_id = p.id OR r.receiver_id = p.partner_id OR r.receiver_id = p.id)
-          WHERE r.sender_id = ?
+          LEFT JOIN withme_partners p ON (r.partner_id = p.partner_id OR CONCAT('usr_', r.partner_id) = p.partner_id OR r.partner_id = p.id OR r.receiver_id = p.partner_id OR r.receiver_id = p.id)
+          WHERE r.sender_id IN (?, ?, ?)
           ORDER BY r.created_at DESC LIMIT 50
-        `, [userId]).catch(() => []);
+        `, [rawStr, numStr, usrPrefixed]).catch(() => []);
       }
     }
 
