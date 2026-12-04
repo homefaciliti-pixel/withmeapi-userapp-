@@ -3,8 +3,8 @@ const jwt = require('jsonwebtoken');
 const JWT_SECRET = process.env.JWT_SECRET || 'witme_secure_jwt_secret_key_2026_super_safe';
 
 const authenticateToken = (req, res, next) => {
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
+  const authHeader = req.headers['authorization'] || req.headers['Authorization'] || '';
+  const token = String(authHeader).replace(/^Bearer\s+/i, '').trim();
 
   if (!token) {
     // Dynamic fallback from headers or request params
