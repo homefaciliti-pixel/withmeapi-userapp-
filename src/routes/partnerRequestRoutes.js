@@ -214,7 +214,7 @@ function isSameEntityId(idA, idB) {
 
 // Resolve logged-in sender from req.user and MySQL `users` table (never hardcode a fake user)
 async function resolveLoggedInSender(reqUser, baseUrl) {
-  if (!reqUser) return null;
+  if (!reqUser || reqUser._isFallback) return null;
   const rawId = reqUser.user_id || reqUser.id || null;
   const { rawStr, numStr, rawNum } = getIdVariants(rawId);
   const rawPhone = String(reqUser.phone_number || reqUser.full_phone_number || '').trim();
