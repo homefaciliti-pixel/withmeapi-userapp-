@@ -61,28 +61,34 @@ const syncRequestToPartnerApp = async (requestPayload) => {
     process.env.PARTNER_API_URL,
     'https://withmepartner.onrender.com',
     'https://withme-partnerapi.onrender.com',
-    'https://withmepartnerapi.onrender.com',
-    'http://localhost:5000',
-    'http://localhost:5001'
+    'https://withmepartnerapi.onrender.com'
   ].filter(Boolean);
 
+  const paths = ['/partner/incoming-request', '/api/v1/partner/incoming-request', '/api/partner/incoming-request'];
+
   for (const baseUrl of partnerUrls) {
-    try {
-      const response = await fetch(`${baseUrl}/partner/incoming-request`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestPayload),
-        signal: AbortSignal.timeout(3500)
-      });
-      if (response.ok) {
-        console.log(`[Partner Sync] Successfully forwarded request ${requestPayload.request_id} to Partner App at ${baseUrl}`);
-        return true;
+    for (const ep of paths) {
+      try {
+        const response = await fetch(`${baseUrl}${ep}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestPayload),
+          signal: AbortSignal.timeout(10000)
+        });
+        if (response.ok) {
+          console.log(`[Partner Sync] Successfully forwarded request ${requestPayload.request_id} to Partner App at ${baseUrl}${ep}`);
+          return { synced: true, url: `${baseUrl}${ep}`, status: response.status };
+        }
+        const errBody = await response.text().catch(() => '');
+        console.warn(`[Partner Sync] ${baseUrl}${ep} returned ${response.status}: ${errBody.slice(0, 200)}`);
+        if (response.status !== 404) break; // Only try alternate paths on 404
+      } catch (err) {
+        console.warn(`[Partner Sync] Failed ${baseUrl}${ep}: ${err.message}`);
+        break; // Network/timeout error for this host, move to next host
       }
-    } catch (err) {
-      // Ignore offline partner url notice
     }
   }
-  return false;
+  return { synced: false };
 };
 
 // Pools of unique placeholder images for partners without real photos (all served from /uploads/)
@@ -975,11 +981,14 @@ const handleSendRequest = async (req, res) => {
     console.warn('MySQL partner request insert notice:', err.message);
   }
 
-  // 2. Real-time Async Sync to Partner App backend
-  syncRequestToPartnerApp({
+  // 2. Real-time Sync to Partner App backend
+  const partnerNumId = getIdVariants(effectivePartnerId).numStr;
+  const partnerSyncResult = await syncRequestToPartnerApp({
     request_id: requestId,
     booking_id: generatedBookingId,
     partner_id: effectivePartnerId,
+    numeric_partner_id: partnerNumId,
+    receiver_id: effectivePartnerId,
     user_id: senderId,
     name: senderName,
     sender_name: senderName,
@@ -1002,7 +1011,7 @@ const handleSendRequest = async (req, res) => {
       area: typeof location === 'string' ? location : (location.address || 'Jaipur'),
       description: message
     }
-  }).catch(() => {});
+  }).catch((err) => ({ synced: false, error: err.message }));
 
   // 3. Direct FCM Push Notification to Partner's device
   try {
@@ -1042,6 +1051,8 @@ const handleSendRequest = async (req, res) => {
     request_id: requestId,
     booking_id: generatedBookingId,
     status: 'Pending',
+    partner_synced: Boolean(partnerSyncResult && partnerSyncResult.synced),
+    partner_sync_url: (partnerSyncResult && partnerSyncResult.url) || null,
     data: newRequest
   });
 };
