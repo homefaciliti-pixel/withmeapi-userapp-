@@ -247,7 +247,13 @@ async function resolveLoggedInSender(reqUser, baseUrl) {
 
     if (conds.length > 0) {
       const uRows = await query(
-        `SELECT id, name, phone_number, profile_image FROM users WHERE ${conds.join(' OR ')} ORDER BY id DESC LIMIT 1`,
+        `SELECT id, name, phone_number, profile_image FROM users
+         WHERE ${conds.join(' OR ')}
+         ORDER BY
+           (CASE WHEN (name IS NOT NULL AND name != '' AND name != 'User') THEN 1 ELSE 0 END) DESC,
+           (CASE WHEN (dob IS NOT NULL OR city IS NOT NULL OR profile_image IS NOT NULL OR bio IS NOT NULL) THEN 1 ELSE 0 END) DESC,
+           id ASC
+         LIMIT 1`,
         params
       ).catch(() => []);
 
